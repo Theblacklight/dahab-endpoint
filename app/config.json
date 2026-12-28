@@ -1,4 +1,4 @@
 {
-  "endpointPointer": "https://raw.githubusercontent.com/todaytodie2-collab/dahab-endpoint/main/server_url.txt",
+  "endpointPointer": "https://dahab-endpoint.todaytodie2.workers.dev/url.txt",
   "requestUrl": ""
 }
