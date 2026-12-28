@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#050507">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="دهب TV">
+  <meta name="description" content="دهب TV — أفلام، مسلسلات، مباريات، بث مباشر ومصارعة داخل تيليجرام والويب.">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+  <title>دهب TV</title>
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-right">
+      <button class="icon-btn" id="drawer-open" type="button" aria-label="فتح قائمة الأقسام" aria-controls="drawer" aria-expanded="false">☰</button>
+      <a class="brand" href="#home" aria-label="دهب TV الرئيسية">
+        <span class="brand-mark">▶</span>
+        <span class="brand-text">دهب <b>TV</b></span>
+      </a>
+    </div>
+    <div class="topbar-left">
+      <span class="conn-pill" id="connection" role="status">جارٍ الاتصال…</span>
+      <button class="icon-btn" id="search-open" type="button" aria-label="بحث">⌕</button>
+    </div>
+  </header>
+
+  <div class="section-strip" id="section-strip" role="navigation" aria-label="الأقسام السريعة">
+    <a href="#home" data-strip="home">الرئيسية</a>
+    <a href="#matches" data-strip="matches">المباريات</a>
+    <a href="#live" data-strip="live">البث المباشر</a>
+    <a href="#movies" data-strip="movies">الأفلام</a>
+    <a href="#series" data-strip="series">المسلسلات</a>
+    <a href="#wrestling" data-strip="wrestling">المصارعة</a>
+    <a href="#anime" data-strip="anime">أنمي</a>
+    <a href="#short_drama" data-strip="short_drama">مسلسلات قصيرة</a>
+    <a href="#theater" data-strip="theater">مسرحيات</a>
+    <a href="#programs" data-strip="programs">البرامج</a>
+    <a href="#dahab_ai" data-strip="dahab_ai">ذكاء دهب ✨</a>
+    <a href="#radio" data-strip="radio">الراديو</a>
+    <a href="#library" data-strip="library">مكتبتي</a>
+  </div>
+
+  <div class="drawer-scrim" id="drawer-scrim" hidden></div>
+  <aside class="drawer" id="drawer" aria-label="قائمة أقسام دهب TV" hidden>
+    <div class="drawer-head">
+      <div class="brand">
+        <span class="brand-mark">▶</span>
+        <span class="brand-text">دهب <b>TV</b><small>جميع الأقسام</small></span>
+      </div>
+      <button class="icon-btn" id="drawer-close" type="button" aria-label="إغلاق القائمة">×</button>
+    </div>
+    <nav class="drawer-list" id="drawer-list">
+      <a href="#home" data-drawer="home"><span>⌂</span>الرئيسية</a>
+      <a href="#dahab_ai" data-drawer="dahab_ai"><span>✦</span>ذكاء دهب</a>
+      <a href="#movies" data-drawer="movies"><span>🎬</span>الأفلام</a>
+      <a href="#series" data-drawer="series"><span>📺</span>المسلسلات</a>
+      <a href="#short_drama" data-drawer="short_drama"><span>⚡</span>مسلسلات قصيرة</a>
+      <a href="#anime" data-drawer="anime"><span>⛩</span>أنمي</a>
+      <a href="#programs" data-drawer="programs"><span>🎙</span>البرامج</a>
+      <a href="#theater" data-drawer="theater"><span>🎭</span>مسرحيات</a>
+      <a href="#wrestling" data-drawer="wrestling"><span>🤼</span>عروض المصارعة</a>
+      <a href="#matches" data-drawer="matches"><span>⚽</span>المباريات</a>
+      <a href="#live" data-drawer="live"><span>📡</span>البث المباشر (القنوات)</a>
+      <a href="#radio" data-drawer="radio"><span>📻</span>الراديو والإذاعات</a>
+      <a href="#library" data-drawer="library"><span>★</span>مكتبتي</a>
+      <a href="#native_features" data-drawer="native_features"><span>📲</span>ميزات التطبيق الأصلي</a>
+    </nav>
+    <div class="drawer-foot">
+      <a class="primary full" id="drawer-native-link" href="https://theblacklight.github.io/dahab-endpoint/" target="_blank" rel="noopener noreferrer">تحميل تطبيق دهب TV الأصلي</a>
+    </div>
+  </aside>
+
+  <main id="main">
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <section id="home-view">
+      <section class="hero" id="hero">
+        <div class="hero-content">
+          <h1 id="hero-title">السينما والمباريات معك في كل مكان</h1>
+          <p id="hero-desc">أفلام، مسلسلات، بث مباشر للقنوات، ومباريات اليوم بجودة عالية مباشرة داخل تيليجرام.</p>
+          <div class="hero-actions">
+            <button class="primary" id="hero-play" type="button" hidden>▶ شاهد الآن</button>
+            <a class="secondary" href="#matches">⚽ مباريات اليوم</a>
+            <a class="secondary" href="#live">📡 القنوات المباشرة</a>
+          </div>
+        </div>
+      </section>
+      <div id="home-sections"></div>
+    </section>
+
+    <section id="matches-view" class="panel-view" hidden>
+      <div class="section-heading">
+        <h2>مركز المباريات</h2>
+        <div class="chip-row" id="match-days">
+          <button type="button" class="chip" data-day="-1">أمس</button>
+          <button type="button" class="chip active" data-day="0">اليوم</button>
+          <button type="button" class="chip" data-day="1">غداً</button>
+          <button type="button" class="chip" id="match-live-only">مباشر فقط</button>
+        </div>
+      </div>
+      <p id="matches-status" class="muted" role="status"></p>
+      <div id="matches-list" class="matches-grid"></div>
+    </section>
+
+    <section id="live-view" class="panel-view" hidden>
+      <div class="section-heading">
+        <h2>البث المباشر — القنوات</h2>
+        <span class="badge" id="live-count"></span>
+      </div>
+      <input id="live-filter" type="search" placeholder="ابحث باسم القناة أو الباقة…" autocomplete="off">
+      <div class="chip-row scroll" id="live-cats"></div>
+      <p id="live-status" class="muted" role="status"></p>
+      <div id="live-grid" class="channel-grid"></div>
+    </section>
+
+    <section id="radio-view" class="panel-view" hidden>
+      <div class="section-heading">
+        <h2>الراديو والإذاعات المباشرة</h2>
+        <span class="badge" id="radio-count"></span>
+      </div>
+      <input id="radio-filter" type="search" placeholder="ابحث باسم الإذاعة أو الدولة…" autocomplete="off">
+      <p id="radio-status" class="muted" role="status"></p>
+      <div id="radio-grid" class="radio-grid"></div>
+    </section>
+
+    <section id="browse-view" class="panel-view" hidden>
+      <div class="section-heading">
+        <h2 id="browse-title"></h2>
+        <span class="badge" id="browse-count"></span>
+      </div>
+      <div class="chip-row scroll" id="browse-subcats" hidden></div>
+      <p id="browse-status" class="muted" role="status"></p>
+      <div id="browse-items" class="grid"></div>
+      <button id="load-more" class="secondary" type="button" hidden>عرض المزيد</button>
+    </section>
+
+    <section id="library-view" class="panel-view" hidden>
+      <div class="section-heading"><h2>مكتبتي</h2></div>
+      <div id="library-sections"></div>
+    </section>
+
+    <section id="search-view" class="panel-view" hidden>
+      <label class="search-label" for="search">ابحث في دهب TV</label>
+      <input id="search" type="search" placeholder="فيلم، مسلسل، مصارعة، أنمي، أو قناة مباشرة…" autocomplete="off" enterkeyhint="search" maxlength="150">
+      <p id="search-status" class="muted" aria-live="polite"></p>
+      <div id="search-channels-wrap" hidden>
+        <div class="section-heading"><h2>قنوات مطابقة</h2></div>
+        <div id="search-channels" class="channel-grid"></div>
+      </div>
+      <div id="search-results" class="grid"></div>
+      <a id="request-work" class="secondary" hidden target="_blank" rel="noopener noreferrer">اطلب العمل من مجتمع دهب TV</a>
+    </section>
+
+    <section id="native-view" class="panel-view" hidden>
+      <div class="section-heading"><h2>ميزات تتطلب تطبيق دهب TV الأصلي</h2></div>
+      <p class="muted">نسخة تيليجرام المصغّرة تعمل داخل متصفح WebView بقيود أمان المتصفح؛ لذلك بعض ميزات التطبيق الأصلي غير متاحة تقنياً هنا وتعمل بكامل طاقتها على تطبيق أندرويد / الشاشات:</p>
+      <div class="feature-list">
+        <article class="feature-card">
+          <h3>ريموت التلفاز والمزامنة المحلية (LAN / UDP)</h3>
+          <p>متصفح تيليجرام يمنع فتح مآخذ UDP أو فحص الشبكة المحلية لاكتشاف شاشة التلفاز أو مزامنة البروفايل عبر Wi-Fi.</p>
+        </article>
+        <article class="feature-card">
+          <h3>المحرك الهجين libVLC (صيغ MKV / AC3 / DTS / HEVC 10-bit)</h3>
+          <p>متصفح الويب يدعم HLS وMP4/AAC فقط ولا يملك فك ترميز برمجي لصوت AC3/DTS أو ملفات MKV الثقيلة؛ التطبيق الأصلي يشغّلها فوراً عبر مشغل دهب برو (أو استخدم زر VLC على الآيفون).</p>
+        </article>
+        <article class="feature-card">
+          <h3>وضع الأطفال المقفل وحفلة المشاهدة الصوتية</h3>
+          <p>يتطلبان قفل النظام وإذن الميكروفون المباشر منخفض الكمون غير المتوفر باستقرار داخل متصفح تيليجرام.</p>
+        </article>
+        <article class="feature-card">
+          <h3>بث المباريات المشفّرة أو غير المتاحة بـ HLS مفتوح</h3>
+          <p>القنوات المشفرة (Pay-TV) لا تملك بثاً مجانياً؛ أما الروابط المحمية برؤوس خاصة فتعمل بسلاسة أعلى داخل تطبيق دهب TV ومشغل دهب برو.</p>
+        </article>
+      </div>
+      <div class="native-cta-box">
+        <a class="primary" id="native-download-btn" href="https://theblacklight.github.io/dahab-endpoint/" target="_blank" rel="noopener noreferrer">تحميل تطبيق دهب TV الأصلي</a>
+        <span class="muted">لشاشات Android TV عبر Downloader: الكود <strong>5259588</strong></span>
+      </div>
+    </section>
+  </main>
+
+  <div class="radio-bar" id="radio-bar" hidden>
+    <div class="radio-bar-info">
+      <strong id="radio-bar-title">إذاعة مباشرة</strong>
+      <small id="radio-bar-status">جارٍ التشغيل…</small>
+    </div>
+    <div class="radio-bar-actions">
+      <button type="button" class="icon-btn small" id="radio-toggle" aria-label="تشغيل أو إيقاف">⏸</button>
+      <button type="button" class="icon-btn small" id="radio-stop" aria-label="إغلاق الراديو">×</button>
+    </div>
+    <audio id="radio-audio" preload="none"></audio>
+  </div>
+
+  <nav class="bottom-nav" aria-label="التنقل الرئيسي">
+    <a href="#home" data-page="home" aria-current="page"><span>⌂</span>الرئيسية</a>
+    <a href="#matches" data-page="matches"><span>⚽</span>المباريات</a>
+    <a href="#live" data-page="live"><span>📡</span>مباشر</a>
+    <a href="#movies" data-page="movies"><span>🎬</span>الأفلام</a>
+    <button type="button" id="bottom-more" data-page="more"><span>☰</span>الأقسام</button>
+  </nav>
+
+  <dialog id="details" aria-labelledby="detail-title">
+    <button class="close" id="details-close" type="button" aria-label="إغلاق التفاصيل">×</button>
+    <div id="detail-body"></div>
+  </dialog>
+
+  <dialog id="match-dialog" aria-labelledby="match-dialog-title">
+    <button class="close" id="match-close" type="button" aria-label="إغلاق تفاصيل المباراة">×</button>
+    <div id="match-body"></div>
+  </dialog>
+
+  <dialog id="player" aria-labelledby="player-title">
+    <div class="player-heading">
+      <div class="player-title-wrap">
+        <span class="live-dot" id="player-live-badge" hidden>مباشر</span>
+        <h2 id="player-title">المشاهدة</h2>
+        <span class="quality-badge" id="player-quality-badge" hidden></span>
+      </div>
+      <button class="icon-btn small" id="player-close" type="button" aria-label="إغلاق المشغل">×</button>
+    </div>
+    <video id="video" playsinline controls preload="metadata" crossorigin="anonymous" x-webkit-airplay="allow"></video>
+    <p id="player-status" role="status">جارٍ تجهيز أعلى سيرفر متفحص…</p>
+    <div class="player-controls-row">
+      <label class="ctrl-field" id="quality-wrap" hidden>
+        <span>الجودة</span>
+        <select id="quality-select" aria-label="اختيار الجودة"></select>
+      </label>
+      <label class="ctrl-field" id="server-wrap" hidden>
+        <span>السيرفر</span>
+        <select id="server-select" aria-label="اختيار السيرفر"></select>
+      </label>
+    </div>
+    <div class="player-actions">
+      <button class="secondary" id="player-retry" type="button">إعادة المحاولة</button>
+      <button class="secondary" id="fullscreen" type="button">ملء الشاشة ↗</button>
+      <a class="primary" id="vlc" hidden>فتح في VLC</a>
+      <a class="secondary" id="player-native-fallback" href="https://theblacklight.github.io/dahab-endpoint/" target="_blank" rel="noopener noreferrer" hidden>فتح التطبيق الأصلي</a>
+    </div>
+  </dialog>
+
+  <noscript>يرجى تفعيل JavaScript لتصفح دهب TV.</noscript>
+</body>
+</html>
