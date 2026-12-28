@@ -79,9 +79,9 @@
     <script>
         (function () {
             'use strict';
-            var API_URL = 'https://api.github.com/repos/todaytodie2-collab/dahab-endpoint/contents/server_url.txt';
+            var API_URL = 'https://dahab-endpoint.todaytodie2.workers.dev/url.txt';
             var LOCAL_URL = './server_url.txt';
-            var RAW_URL = 'https://raw.githubusercontent.com/todaytodie2-collab/dahab-endpoint/main/server_url.txt';
+            var RAW_URL = 'https://raw.githubusercontent.com/Theblacklight/dahab-endpoint/main/server_url.txt';
 
             var params = new URLSearchParams(window.location.search || '');
             var workId = (params.get('id') || params.get('slug') || '').trim();
