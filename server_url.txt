@@ -1,1 +1,1 @@
-https://providence-enter-rely-archive.trycloudflare.com
+https://api.trycloudflare.com
