@@ -1,1 +1,1 @@
-https://api.trycloudflare.com
+https://challenging-micro-dave-appropriate.trycloudflare.com
