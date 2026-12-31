@@ -93,6 +93,11 @@
     radios: [],
     radiosLoaded: false,
     activeRadio: null,
+    failoverTimer: null,
+    isViewportFullscreen: false,
+    enteredTgFullscreen: false,
+    lastDirectUrl: '',
+    matchSession: null,
   };
 
   const sameServer = /^\/miniapp(?:\/|$)/.test(location.pathname);
@@ -129,6 +134,281 @@
 
   function nativeUrl() {
     return safeURL(state.config.nativeAppUrl) || DEFAULT_CONFIG.nativeAppUrl;
+  }
+
+  function isStateBaseMediaProxy(rawUrl) {
+    const clean = safeURL(rawUrl);
+    if (!clean || !state.base) return false;
+    try {
+      const parsed = new URL(clean);
+      const baseOrigin = new URL(state.base).origin;
+      if (parsed.origin !== baseOrigin) return false;
+      return /^\/api\/(?:watch|stream)(?:\/|$)/i.test(parsed.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isAllowedM3u8CorsHelper(rawUrl) {
+    const clean = safeURL(rawUrl);
+    if (!clean || !state.base) return false;
+    try {
+      const parsed = new URL(clean);
+      const baseOrigin = new URL(state.base).origin;
+      return parsed.origin === baseOrigin && parsed.pathname === '/api/m3u8';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function unwrapDirectMediaUrl(rawUrl) {
+    const clean = safeURL(rawUrl);
+    if (!clean) return '';
+    if (isStateBaseMediaProxy(clean)) {
+      try {
+        const parsed = new URL(clean);
+        const inner = safeURL(parsed.searchParams.get('url') || '');
+        if (!inner || isStateBaseMediaProxy(inner)) return '';
+        return inner;
+      } catch (_) {
+        return '';
+      }
+    }
+    return clean;
+  }
+
+  function isMixedContentUrl(url) {
+    return Boolean(url && location.protocol === 'https:' && /^http:\/\//i.test(url));
+  }
+
+  function isAndroidDevice() {
+    return /Android/i.test(navigator.userAgent);
+  }
+
+  function isAppleDevice() {
+    return (
+      /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+      (/Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent))
+    );
+  }
+
+  function buildVlcUrl(rawUrl) {
+    const clean = unwrapDirectMediaUrl(rawUrl);
+    if (!clean) return '';
+    if (isAndroidDevice()) {
+      try {
+        const parsed = new URL(clean);
+        const scheme = parsed.protocol.replace(/:$/, '');
+        const withoutScheme = clean.slice(parsed.protocol.length + 2).split('#')[0];
+        return `intent://${withoutScheme}#Intent;scheme=${scheme};package=org.videolan.vlc;type=video/*;end`;
+      } catch (_) {
+        return 'vlc://' + clean;
+      }
+    }
+    if (isAppleDevice()) {
+      return 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(clean);
+    }
+    return 'vlc://' + clean;
+  }
+
+  function hasIncompatibleWebCodec(level) {
+    if (!level) return false;
+    const raw = [level.attrs?.CODECS || '', level.videoCodec || '', level.audioCodec || ''].join(',').toLowerCase();
+    if (!raw.replace(/,/g, '').trim()) return false;
+    return /\b(ac-3|ec-3|mp4a\.a5|mp4a\.a6|dts[cehx]?|mpeg2|mp2v|mpgv)\b/i.test(raw);
+  }
+
+  function isCandidateNativeOnly(obj, directUrl = '') {
+    if (!obj) obj = {};
+    if (obj.native_only === true || obj.codec_incompatible_web === true || obj.requires_native === true) return true;
+    if (obj.delivery_mode === 'native_or_vlc_only') return true;
+    if (obj.encrypted === true || obj.is_torrent === true) return true;
+    if (directUrl) {
+      if (isMixedContentUrl(directUrl)) return true;
+      if (/\/torrent\/|^magnet:|\.(?:mkv|avi|wmv|flv)(?:\?|$)/i.test(directUrl)) return true;
+    }
+    return false;
+  }
+
+  function isServerBrowserCompatible(s) {
+    if (!s) return false;
+    if (s.native_only === true || s.codec_incompatible_web === true || s.requires_native === true) return false;
+    if (s.delivery_mode === 'native_or_vlc_only') return false;
+    if (s.browser_compatible === false) return false;
+    const direct = unwrapDirectMediaUrl(s.direct_url || s.url || s.stream_url || '');
+    if (direct && isCandidateNativeOnly(s, direct)) return false;
+    if (s.delivery_mode === 'direct_hls' || s.delivery_mode === 'direct_mp4') return true;
+    return true;
+  }
+
+  function getNativeOnlyReason(obj, directUrl = '', fallbackReason = '') {
+    const serverMsg = obj?.native_reason_ar || obj?.reason_ar || obj?.native_reason || '';
+    if (typeof serverMsg === 'string' && /[\u0600-\u06FF]/.test(serverMsg)) return serverMsg;
+    const hint = String(obj?.reason || obj?.codec || obj?.audio_codec || obj?.video_codec || fallbackReason || '').toLowerCase();
+    if (/ac-?3|e-?ac-?3|ec-?3|mp4a\.a[56]|dts|mpeg-?2|mp2v|mpgv|codec/.test(hint) || obj?.codec_incompatible_web) {
+      return 'هذا البث يستخدم ترميز صوت أو فيديو غير مدعوم بالمتصفح (AC-3 / E-AC-3 / DTS / MPEG-2).';
+    }
+    if (/torrent|magnet/.test(hint) || obj?.is_torrent || /\/torrent\/|^magnet:/i.test(directUrl)) {
+      return 'هذا المصدر يعتمد على التورنت ويتطلب تطبيق دهب TV الأصلي للتشغيل.';
+    }
+    if (/mkv|avi|wmv|flv/.test(hint) || /\.(?:mkv|avi|wmv|flv)(?:\?|$)/i.test(directUrl)) {
+      return 'صيغة الملف (MKV/AVI) غير مدعومة بالكامل في متصفح تيليجرام وتعمل بسلاسة في التطبيق الأصلي أو VLC.';
+    }
+    if (/encrypt|pay-?tv|drm|widevine/.test(hint) || obj?.encrypted) {
+      return 'هذا البث مشفّر (Pay-TV) أو محمي بـ DRM ولا يمكن تشغيله مفتوحاً في المتصفح.';
+    }
+    if (/cors|referer|403|forbidden|network_cors/.test(hint)) {
+      return 'هذا الرابط محمي بقيود CORS أو Referer تمنع متصفح تيليجرام من تشغيله مباشرةً.';
+    }
+    if (isMixedContentUrl(directUrl)) {
+      return 'رابط البث غير مشفّر (http://) ويمنع متصفح تيليجرام تشغيله داخل صفحة HTTPS. افتحه في VLC أو التطبيق الأصلي.';
+    }
+    return 'هذا البث غير متوافق للتشغيل المباشر داخل متصفح تيليجرام. استخدم تطبيق دهب TV الأصلي أو مشغل VLC.';
+  }
+
+  function clearFailoverTimer() {
+    if (state.failoverTimer) {
+      clearTimeout(state.failoverTimer);
+      state.failoverTimer = null;
+    }
+  }
+
+  function armFailoverTimer(generation, delayMs, onTimeout) {
+    clearFailoverTimer();
+    if (typeof onTimeout !== 'function') return;
+    state.failoverTimer = setTimeout(() => {
+      state.failoverTimer = null;
+      if (generation === state.generation) onTimeout('timeout');
+    }, delayMs);
+  }
+
+  function hideNativeVlcBanner() {
+    const banner = $('player-native-banner');
+    if (banner) banner.hidden = true;
+    if ($('player-native-reason')) $('player-native-reason').textContent = '';
+    if ($('banner-vlc-btn')) $('banner-vlc-btn').hidden = true;
+  }
+
+  function showNativeVlcBanner(reason, rawDirectUrl = '') {
+    const directUrl = unwrapDirectMediaUrl(rawDirectUrl) || (isMixedContentUrl(rawDirectUrl) ? safeURL(rawDirectUrl) : '');
+    const nat = nativeUrl();
+    const banner = $('player-native-banner');
+    if ($('player-native-reason')) {
+      $('player-native-reason').textContent = reason || getNativeOnlyReason(null, directUrl);
+    }
+    if ($('banner-native-btn')) $('banner-native-btn').href = nat;
+    if ($('player-native-fallback')) {
+      $('player-native-fallback').href = nat;
+      $('player-native-fallback').hidden = false;
+    }
+    const vlcHref = directUrl ? buildVlcUrl(directUrl) : '';
+    if ($('banner-vlc-btn')) {
+      if (vlcHref) {
+        $('banner-vlc-btn').href = vlcHref;
+        $('banner-vlc-btn').hidden = false;
+      } else {
+        $('banner-vlc-btn').hidden = true;
+      }
+    }
+    if ($('vlc')) {
+      if (vlcHref) {
+        $('vlc').href = vlcHref;
+        $('vlc').hidden = false;
+      } else {
+        $('vlc').hidden = true;
+      }
+    }
+    if (banner) banner.hidden = false;
+    $('player')?.classList.remove('fs-controls-hidden');
+    $('player-status').textContent = reason || 'افتح البث عبر التطبيق الأصلي أو VLC.';
+  }
+
+  function isPlayerFullscreen() {
+    const v = $('video');
+    return Boolean(
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      v?.webkitDisplayingFullscreen ||
+      state.isViewportFullscreen
+    );
+  }
+
+  function syncFullscreenUI() {
+    const fs = isPlayerFullscreen();
+    const btn = $('fullscreen');
+    if (btn) btn.textContent = fs ? 'إنهاء ملء الشاشة ↙' : 'ملء الشاشة ↗';
+    const exitBtn = $('fs-exit-btn');
+    if (exitBtn) exitBtn.hidden = !state.isViewportFullscreen;
+    const playerEl = $('player');
+    if (playerEl) playerEl.classList.toggle('is-viewport-fullscreen', state.isViewportFullscreen);
+    document.body.classList.toggle('is-viewport-fullscreen', state.isViewportFullscreen);
+    if (!state.isViewportFullscreen && playerEl) {
+      playerEl.classList.remove('fs-controls-hidden');
+    }
+  }
+
+  async function enterPlayerFullscreen() {
+    const playerEl = $('player');
+    const video = $('video');
+    if (!playerEl) return;
+
+    try { tg?.expand?.(); } catch (_) {}
+    if (typeof tg?.requestFullscreen === 'function') {
+      try {
+        const res = tg.requestFullscreen();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+        state.enteredTgFullscreen = true;
+      } catch (_) {}
+    }
+
+    state.isViewportFullscreen = true;
+    playerEl.classList.remove('fs-controls-hidden');
+    syncFullscreenUI();
+
+    const reqFs = playerEl.requestFullscreen || playerEl.webkitRequestFullscreen;
+    if (typeof reqFs === 'function') {
+      try {
+        await reqFs.call(playerEl);
+        await screen.orientation?.lock?.('landscape').catch(() => {});
+        syncFullscreenUI();
+        return;
+      } catch (_) {}
+    }
+
+    if (isAppleDevice() && typeof video?.webkitEnterFullscreen === 'function' && video.readyState >= 1) {
+      try {
+        video.webkitEnterFullscreen();
+      } catch (_) {}
+    }
+    syncFullscreenUI();
+  }
+
+  async function exitPlayerFullscreen() {
+    state.isViewportFullscreen = false;
+    const playerEl = $('player');
+    if (playerEl) {
+      playerEl.classList.remove('is-viewport-fullscreen', 'fs-controls-hidden');
+    }
+    document.body.classList.remove('is-viewport-fullscreen');
+
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen().catch(() => {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch (_) {}
+    }
+    if ((tg?.isFullscreen || state.enteredTgFullscreen) && typeof tg?.exitFullscreen === 'function') {
+      try { tg.exitFullscreen(); } catch (_) {}
+      state.enteredTgFullscreen = false;
+    }
+    try { screen.orientation?.unlock?.(); } catch (_) {}
+    syncFullscreenUI();
+  }
+
+  async function togglePlayerFullscreen() {
+    if (isPlayerFullscreen()) await exitPlayerFullscreen();
+    else await enterPlayerFullscreen();
   }
 
   function setConn(text, cls = '') {
@@ -188,6 +468,7 @@
     if ($('drawer-native-link')) $('drawer-native-link').href = nat;
     if ($('native-download-btn')) $('native-download-btn').href = nat;
     if ($('player-native-fallback')) $('player-native-fallback').href = nat;
+    if ($('banner-native-btn')) $('banner-native-btn').href = nat;
 
     if (sameServer) {
       state.base = location.origin;
@@ -233,6 +514,8 @@
               ? 'طلبات كثيرة. انتظر قليلاً ثم حاول مجدداً.'
               : body.error === 'web_origin_not_allowed'
               ? 'نطاق الواجهة غير مسموح على الخادم.'
+              : body.error === 'invalid_telegram_init_data'
+              ? 'انتهت جلسة نافذة تيليجرام — أغلق التطبيق المصغّر وافتحه مجدداً.'
               : 'تعذر إنشاء جلسة آمنة مع السيرفر.'
           );
         }
@@ -600,44 +883,73 @@
       box.append(node('p', [m.league, det.cairo_time || m.time, det.broadcaster].filter(Boolean).join(' · '), 'muted'));
 
       const streamsWrap = node('div', undefined, 'stream-list');
-      const seenUrls = new Set();
-      const addStreamBtn = (label, streamUrl, quality = '') => {
-        const clean = safeURL(streamUrl);
-        if (!clean || seenUrls.has(clean)) return;
-        seenUrls.add(clean);
-        const b = node('button', undefined, 'stream-btn');
-        b.type = 'button';
-        b.append(node('span', `▶ ${label}`), node('span', quality || 'HLS مباشر', 'ch-tag'));
-        b.onclick = () => {
-          dlg.close();
-          playDirectStream({
-            title: `${m.home || m.homeTeam} × ${m.away || m.awayTeam} — ${label}`,
-            url: clean,
-            isLive: true,
-            isHls: true,
-          });
-        };
-        streamsWrap.append(b);
-      };
+      const matchTitle = `${m.home || m.homeTeam} × ${m.away || m.awayTeam}`;
+      const matchCandidates = [];
+      const seenKeys = new Set();
 
-      if (det.stream_url) {
-        addStreamBtn(det.broadcaster || 'البث المباشر الرئيسي', det.stream_url, det.verified_av ? 'متفحص HD' : 'مباشر');
-      }
-      (det.channels || []).forEach((ch, idx) => {
-        if (ch.channel_uid) {
-          const label = ch.name || `قناة ${idx + 1}`;
-          const b = node('button', undefined, 'stream-btn');
-          b.type = 'button';
-          b.append(node('span', `▶ ${label}`), node('span', ch.quality || 'HLS مباشر', 'ch-tag'));
-          b.onclick = () => {
-            dlg.close();
-            playLiveChannel({ ...ch, name: `${m.home || m.homeTeam} × ${m.away || m.awayTeam} — ${label}` });
-          };
-          streamsWrap.append(b);
+      const registerMatchCandidate = (cand) => {
+        if (cand.channel_uid) {
+          const key = 'uid:' + cand.channel_uid;
+          if (seenKeys.has(key)) return;
+          seenKeys.add(key);
+          matchCandidates.push(cand);
           return;
         }
-        const u = ch.stream_url || ch.play_url || '';
-        if (u) addStreamBtn(ch.name || `قناة ${idx + 1}`, u, ch.quality || 'مباشر');
+        const direct = unwrapDirectMediaUrl(cand.direct_url || cand.stream_url || cand.play_url || cand.playback_url || '');
+        if (!direct) return;
+        const key = 'url:' + direct;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        matchCandidates.push({
+          ...cand,
+          direct_url: direct,
+          url: direct,
+          m3u8_cors_url: isAllowedM3u8CorsHelper(cand.m3u8_cors_url) ? cand.m3u8_cors_url : '',
+        });
+      };
+
+      if (det.direct_url || det.stream_url || det.playback_url) {
+        registerMatchCandidate({
+          name: det.broadcaster || 'البث المباشر الرئيسي',
+          direct_url: det.direct_url || det.stream_url || det.playback_url,
+          m3u8_cors_url: det.m3u8_cors_url || '',
+          quality: det.quality || (det.verified_av ? 'متفحص HD' : 'مباشر'),
+          verified: Boolean(det.verified_av),
+          native_only: det.native_only,
+          delivery_mode: det.delivery_mode,
+          codec_incompatible_web: det.codec_incompatible_web,
+          native_reason_ar: det.native_reason_ar || det.reason_ar || '',
+          reason: det.reason || det.native_reason || '',
+          encrypted: det.encrypted,
+          kind: 'hls',
+        });
+      }
+
+      (det.channels || []).forEach((ch, idx) => {
+        registerMatchCandidate({
+          ...ch,
+          name: ch.name || `قناة ${idx + 1}`,
+          direct_url: ch.direct_url || ch.stream_url || ch.play_url || ch.playback_url || '',
+          m3u8_cors_url: ch.m3u8_cors_url || '',
+          quality: ch.quality || 'مباشر',
+          kind: ch.kind || 'hls',
+        });
+      });
+
+      matchCandidates.forEach((cand, idx) => {
+        const nativeOnly = !cand.channel_uid && isCandidateNativeOnly(cand, cand.direct_url || '');
+        const b = node('button', undefined, 'stream-btn' + (nativeOnly ? ' native-only-btn' : ''));
+        b.type = 'button';
+        const tagText = nativeOnly ? 'التطبيق الأصلي / VLC' : (cand.quality || 'HLS مباشر');
+        b.append(
+          node('span', `▶ ${cand.name || `مصدر ${idx + 1}`}`),
+          node('span', tagText, 'ch-tag' + (nativeOnly ? ' warn' : ''))
+        );
+        b.onclick = () => {
+          dlg.close();
+          playMatchStreams(matchTitle, matchCandidates, idx);
+        };
+        streamsWrap.append(b);
       });
 
       if (streamsWrap.childElementCount > 0) {
@@ -763,22 +1075,46 @@
 
   function playRadio(name, rawUrl) {
     const audio = $('radio-audio');
-    const clean = safeURL(rawUrl);
+    const clean = unwrapDirectMediaUrl(rawUrl);
     if (!clean) return;
-    const proxied = clean.startsWith('http://')
-      ? `${state.base}/api/stream?${new URLSearchParams({ url: clean, clean: 'off' })}`
-      : clean;
+    const ext = $('radio-external');
     state.activeRadio = { name, url: rawUrl };
     $('radio-bar-title').textContent = name;
-    $('radio-bar-status').textContent = 'جارٍ تشغيل البث الصوتي…';
     $('radio-bar').hidden = false;
+    audio.onerror = null;
+
+    if (isMixedContentUrl(clean)) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      $('radio-bar-status').textContent = 'رابط http:// غير مشفّر — افتحه خارجياً (↗) بسبب قيود HTTPS';
+      $('radio-toggle').textContent = '▶';
+      if (ext) {
+        ext.href = clean;
+        ext.hidden = false;
+      }
+      renderRadios();
+      return;
+    }
+
+    if (ext) {
+      ext.href = clean;
+      ext.hidden = true;
+    }
+    $('radio-bar-status').textContent = 'جارٍ تشغيل البث الصوتي المباشر…';
     $('radio-toggle').textContent = '⏸';
-    audio.src = proxied;
+    audio.onerror = () => {
+      $('radio-bar-status').textContent = 'تعذر تشغيل الإذاعة داخل المتصفح — جرّب فتحها خارجياً (↗)';
+      $('radio-toggle').textContent = '▶';
+      if (ext) ext.hidden = false;
+    };
+    audio.src = clean;
     audio.play().then(() => {
       $('radio-bar-status').textContent = 'يُبث الآن مباشر';
     }).catch(() => {
-      $('radio-bar-status').textContent = 'اضغط ▶ لبدء الصوت';
+      $('radio-bar-status').textContent = 'اضغط ▶ لبدء الصوت أو افتح خارجياً (↗)';
       $('radio-toggle').textContent = '▶';
+      if (ext) ext.hidden = false;
     });
     renderRadios();
   }
@@ -1036,18 +1372,31 @@
     } catch (_) {}
   }
 
-  function releaseMedia() {
-    state.generation++;
-    state.hls?.destroy();
-    state.hls = null;
+  function resetMediaElementOnly() {
+    clearFailoverTimer();
+    state.lastDirectUrl = '';
+    if (state.hls) {
+      try { state.hls.destroy(); } catch (_) {}
+      state.hls = null;
+    }
     const video = $('video');
     video.onloadedmetadata = null;
+    video.onloadeddata = null;
+    video.oncanplay = null;
+    video.onplaying = null;
+    video.onerror = null;
     video.pause();
     video.removeAttribute('src');
     video.querySelectorAll('track').forEach(t => t.remove());
     video.load();
     if (state.subtitle) URL.revokeObjectURL(state.subtitle);
     state.subtitle = '';
+    hideNativeVlcBanner();
+  }
+
+  function releaseMedia() {
+    state.generation++;
+    resetMediaElementOnly();
     $('vlc').hidden = true;
     $('player-native-fallback').hidden = true;
     $('quality-wrap').hidden = true;
@@ -1077,58 +1426,107 @@
 
   function populateHlsQualityPicker(hls) {
     const levels = hls.levels || [];
-    if (levels.length <= 1) {
+    if (!levels.length) {
       $('quality-wrap').hidden = true;
-      if (levels.length === 1 && levels[0].height) {
-        $('player-quality-badge').textContent = `${levels[0].height}p`;
-        $('player-quality-badge').hidden = false;
-      }
-      return;
+      return { compatible: true, highestIdx: -1 };
     }
+
+    const compatible = levels
+      .map((lv, i) => ({ i, h: lv.height || 0, br: lv.bitrate || 0, incompatible: hasIncompatibleWebCodec(lv) }))
+      .filter(item => !item.incompatible);
+
+    if (compatible.length === 0) {
+      $('quality-wrap').hidden = true;
+      return { compatible: false, highestIdx: -1 };
+    }
+
+    compatible.sort((a, b) => (b.h - a.h) || (b.br - a.br));
+    const highest = compatible[0];
+    const highestIdx = highest.i;
+
+    hls.startLevel = highestIdx;
+    hls.currentLevel = highestIdx;
+    hls.nextLevel = highestIdx;
+
+    if (highest.h) {
+      $('player-quality-badge').textContent = `${highest.h}p`;
+      $('player-quality-badge').hidden = false;
+    }
+
+    if (compatible.length <= 1) {
+      $('quality-wrap').hidden = true;
+      return { compatible: true, highestIdx };
+    }
+
     const sel = $('quality-select');
     sel.replaceChildren();
-    const autoOpt = node('option', 'تلقائي (أعلى جودة)');
+    const autoOpt = node('option', 'تلقائي ذكي');
     autoOpt.value = '-1';
     sel.append(autoOpt);
 
-    const indexed = levels.map((lv, i) => ({ i, h: lv.height || 0, br: lv.bitrate || 0 })).sort((a, b) => (b.h - a.h) || (b.br - a.br));
-    indexed.forEach(item => {
+    compatible.forEach(item => {
       const lbl = item.h ? `${item.h}p${item.h >= 1080 ? ' FHD' : item.h >= 720 ? ' HD' : ''}` : `${Math.round(item.br / 1000)} kbps`;
       const opt = node('option', lbl);
       opt.value = String(item.i);
       sel.append(opt);
     });
 
-    // Start at highest quality instead of 480p
-    const highestIdx = indexed[0].i;
-    hls.startLevel = highestIdx;
-    hls.nextLevel = highestIdx;
     sel.value = String(highestIdx);
-    if (indexed[0].h) {
-      $('player-quality-badge').textContent = `${indexed[0].h}p`;
-      $('player-quality-badge').hidden = false;
-    }
-
     sel.onchange = () => {
       const v = Number(sel.value);
       hls.currentLevel = v;
       if (v >= 0 && levels[v]?.height) {
         $('player-quality-badge').textContent = `${levels[v].height}p`;
       } else {
-        $('player-quality-badge').textContent = 'تلقائي';
+        $('player-quality-badge').textContent = 'تلقائي ذكي';
       }
     };
     $('quality-wrap').hidden = false;
+    return { compatible: true, highestIdx };
   }
 
-  async function attachStream(url, { isHls, isLive, generation, savedPos = 0 }) {
+  async function attachStream(url, { isHls, isLive, generation, savedPos = 0, m3u8CorsUrl = '', onFailover = null, onNativeOnly = null }) {
     const video = $('video');
-    $('vlc').href = 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(url);
-    $('vlc').hidden = false;
+    const directUrl = unwrapDirectMediaUrl(url);
+    if (!directUrl) {
+      if (typeof onNativeOnly === 'function') onNativeOnly('رابط البث غير صالح أو غير متاح للتشغيل المباشر.', url);
+      else showNativeVlcBanner('رابط البث غير صالح أو غير متاح للتشغيل المباشر.', url);
+      return;
+    }
+    state.lastDirectUrl = directUrl;
+    const vlcHref = buildVlcUrl(directUrl);
+    if (vlcHref) {
+      $('vlc').href = vlcHref;
+      $('vlc').hidden = false;
+    }
+    $('player-native-fallback').href = nativeUrl();
     $('player-native-fallback').hidden = false;
     $('player-live-badge').hidden = !isLive;
+    hideNativeVlcBanner();
+
+    const allowedCorsHelper = isAllowedM3u8CorsHelper(m3u8CorsUrl) ? m3u8CorsUrl : '';
+    let triedManifestCors = false;
+    let triedMediaRecover = false;
+    let playbackHealthy = false;
+
+    const markHealthy = () => {
+      if (generation !== state.generation) return;
+      playbackHealthy = true;
+      clearFailoverTimer();
+      $('player-status').textContent = isLive ? 'البث المباشر يعمل بأعلى جودة متاحة.' : 'يعمل الآن بأعلى جودة متاحة.';
+    };
+
+    const failOrNative = (reasonKey, message) => {
+      clearFailoverTimer();
+      if (generation !== state.generation) return;
+      if (typeof onFailover === 'function' && onFailover(reasonKey)) return;
+      const reasonText = message || getNativeOnlyReason({ reason: reasonKey }, directUrl, reasonKey);
+      if (typeof onNativeOnly === 'function') onNativeOnly(reasonText, directUrl);
+      else showNativeVlcBanner(reasonText, directUrl);
+    };
 
     video.onloadedmetadata = () => {
+      if (generation !== state.generation) return;
       if (!isLive && savedPos > 0 && Number.isFinite(video.duration) && savedPos < video.duration - 15) {
         video.currentTime = savedPos;
       }
@@ -1137,29 +1535,60 @@
         $('player-quality-badge').hidden = false;
       }
     };
+    video.onloadeddata = markHealthy;
+    video.oncanplay = markHealthy;
+    video.onplaying = markHealthy;
+    video.onerror = () => {
+      if (generation !== state.generation || !video.getAttribute('src')) return;
+      if (isHls && !triedManifestCors && allowedCorsHelper) {
+        triedManifestCors = true;
+        $('player-status').textContent = 'جارٍ إعادة تحميل القائمة عبر مساعد CORS الخفيف…';
+        video.src = allowedCorsHelper;
+        video.play().catch(() => {});
+        armFailoverTimer(generation, 3500, () => failOrNative('cors', 'تعذر تشغيل البث المباشر في المتصفح بسبب قيود CORS/Referer.'));
+        return;
+      }
+      failOrNative('video_error', getNativeOnlyReason({ reason: 'codec' }, directUrl));
+    };
 
-    const apple =
-      /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
-      (/Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent));
+    armFailoverTimer(generation, 3500, () => {
+      if (!playbackHealthy && video.readyState < 2) {
+        failOrNative('timeout', 'استغرق البث وقتاً طويلاً للبدء أو أنه محمي بقيود CORS/Referer.');
+      }
+    });
 
+    const apple = isAppleDevice();
     if (isHls && !(apple && video.canPlayType('application/vnd.apple.mpegurl'))) {
       const Hls = await loadHls();
       if (generation !== state.generation) return;
       if (!Hls?.isSupported()) throw new Error('المتصفح لا يدعم HLS. استخدم VLC أو التطبيق الأصلي.');
       state.hls = new Hls({
         enableWorker: false,
+        autoStartLoad: false,
         lowLatencyMode: isLive,
         maxBufferLength: isLive ? 18 : 30,
         backBufferLength: isLive ? 12 : 30,
         capLevelToPlayerSize: false,
-        abrEwmaDefaultEstimate: 5_000_000,
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 25_000_000,
+        abrBandWidthFactor: 0.95,
+        abrBandWidthUpFactor: 0.85,
       });
-      state.hls.loadSource(url);
+      state.hls.loadSource(directUrl);
       state.hls.attachMedia(video);
       state.hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (generation !== state.generation) return;
-        populateHlsQualityPicker(state.hls);
+        if (generation !== state.generation || !state.hls) return;
+        const picked = populateHlsQualityPicker(state.hls);
+        if (!picked.compatible) {
+          try { state.hls.destroy(); } catch (_) {}
+          state.hls = null;
+          failOrNative(
+            'codec_incompatible',
+            'جميع جودات هذا البث تستخدم ترميز صوت/فيديو غير مدعوم في المتصفح (AC-3 / E-AC-3 / DTS / MPEG-2).'
+          );
+          return;
+        }
+        state.hls.startLoad(isLive ? -1 : (savedPos > 0 ? savedPos : -1));
         video.play().catch(() => {});
       });
       state.hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
@@ -1169,25 +1598,43 @@
           $('player-quality-badge').hidden = false;
         }
       });
-      state.hls.on(Hls.Events.ERROR, async (_, data) => {
-        if (!data.fatal || generation !== state.generation) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !sameServer) {
-          $('player-status').textContent = 'تغيّر الاتصال — جارٍ إعادة اكتشاف السيرفر الحي…';
+      state.hls.on(Hls.Events.ERROR, (_, data) => {
+        if (!data?.fatal || generation !== state.generation || !state.hls) return;
+        const details = data.details || '';
+        const isManifestErr =
+          details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+          details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
+        const isSegErr =
+          details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+          details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT ||
+          details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+          details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT;
+
+        if (isManifestErr && !triedManifestCors && allowedCorsHelper) {
+          triedManifestCors = true;
+          $('player-status').textContent = 'جارٍ إعادة تحميل قائمة التشغيل عبر مساعد CORS الخفيف…';
+          armFailoverTimer(generation, 3500, () => failOrNative('cors', 'تعذر تحميل قائمة التشغيل بسبب قيود CORS/Referer.'));
+          state.hls.loadSource(allowedCorsHelper);
+          state.hls.startLoad(isLive ? -1 : (savedPos > 0 ? savedPos : -1));
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !triedMediaRecover) {
+          triedMediaRecover = true;
           try {
-            const oldBase = state.base;
-            await discover();
-            if (state.base && state.base !== oldBase && url.startsWith(oldBase)) {
-              const nextUrl = state.base + url.slice(oldBase.length);
-              state.hls.loadSource(nextUrl);
-              state.hls.startLoad();
-              return;
-            }
+            state.hls.recoverMediaError();
+            return;
           } catch (_) {}
         }
-        $('player-status').textContent = 'تعذر تشغيل البث في المتصفح. جرّب إعادة المحاولة أو فتح التطبيق الأصلي / VLC.';
+        try { state.hls.destroy(); } catch (_) {}
+        state.hls = null;
+        if (isSegErr || data.response?.code === 403 || data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          failOrNative('network_cors', 'هذا الرابط محمي بقيود CORS/Referer أو توقف المصدر عن الاستجابة.');
+        } else {
+          failOrNative('fatal_hls', 'تعذر تشغيل البث داخل المتصفح. جرّب التطبيق الأصلي أو VLC.');
+        }
       });
     } else {
-      video.src = url;
+      video.src = directUrl;
       video.play().catch(() => {});
     }
   }
@@ -1217,11 +1664,14 @@
     } catch (_) {}
   }
 
-  async function playItem(item, season, episode, force = false, serverIndex = null) {
+  async function playItem(item, season, episode, force = false, serverIndex = null, triedSet = null) {
     saveProgress();
     releaseMedia();
+    state.matchSession = null;
     state.playing = { ...item, season, episode, isLive: false };
     const generation = state.generation;
+    const tried = triedSet ? new Set(triedSet) : new Set();
+    if (serverIndex !== null) tried.add(serverIndex);
     if (!$('player').open) $('player').showModal();
     $('player-title').textContent = (item.title || 'دهب TV') + (episode ? ` · الحلقة ${episode}` : '');
     $('player-status').textContent = 'جارٍ اختيار أعلى سيرفر متفحص صوت وصورة…';
@@ -1232,68 +1682,121 @@
       if (serverIndex !== null) q.server_index = serverIndex;
       const res = await api('/api/stream/race', q);
       if (generation !== state.generation) return;
-      const url = safeURL(res.playback_url);
-      if (!url || new URL(url).origin !== state.base) throw new Error('تعذر الحصول على رابط تشغيل آمن.');
 
-      if (Array.isArray(res.available_servers) && res.available_servers.length > 0) {
+      const servers = Array.isArray(res.available_servers) ? res.available_servers : [];
+      const activeIdx = serverIndex !== null
+        ? serverIndex
+        : (Number.isInteger(res.server_index) ? res.server_index : (servers[0]?.index ?? 0));
+      tried.add(activeIdx);
+
+      const populateServerSelect = (selectedIdx) => {
+        if (servers.length <= 0) return;
         const sel = $('server-select');
         sel.replaceChildren();
-        res.available_servers.forEach(s => {
-          const opt = node('option', `${s.quality || 'Auto'} · ${s.name}${s.avVerified ? ' ✓' : ''}`);
+        servers.forEach(s => {
+          const compat = isServerBrowserCompatible(s);
+          const opt = node('option', `${s.quality || 'Auto'} · ${s.name}${s.avVerified ? ' ✓' : ''}${compat ? '' : ' (تطبيق/VLC)'}`);
           opt.value = String(s.index);
           sel.append(opt);
         });
-        if (serverIndex !== null) sel.value = String(serverIndex);
-        sel.onchange = () => playItem(item, season, episode, true, Number(sel.value));
-        $('server-wrap').hidden = res.available_servers.length <= 1;
-        if (res.available_servers[serverIndex || 0]?.quality) {
-          $('player-quality-badge').textContent = res.available_servers[serverIndex || 0].quality;
-          $('player-quality-badge').hidden = false;
-        }
+        sel.value = String(selectedIdx);
+        sel.onchange = () => {
+          const nextIdx = Number(sel.value);
+          playItem(item, season, episode, true, nextIdx, new Set([nextIdx]));
+        };
+        $('server-wrap').hidden = servers.length <= 1;
+      };
+      populateServerSelect(activeIdx);
+
+      const activeServerObj = servers.find(s => Number(s.index) === Number(activeIdx)) || null;
+      const activeQuality = activeServerObj?.quality || res.quality || '';
+      if (activeQuality) {
+        $('player-quality-badge').textContent = activeQuality;
+        $('player-quality-badge').hidden = false;
+      }
+
+      const findNextCompatibleServer = () => servers.find(s => !tried.has(Number(s.index)) && isServerBrowserCompatible(s));
+      const failoverToNextServer = (reasonKey) => {
+        const nextSrv = findNextCompatibleServer();
+        if (!nextSrv) return false;
+        const nextIdx = Number(nextSrv.index);
+        tried.add(nextIdx);
+        $('player-status').textContent = `تعذر المصدر الحالي (${reasonKey}) — جارٍ الانتقال السريع إلى ${nextSrv.name || `سيرفر ${nextIdx + 1}`}…`;
+        playItem(item, season, episode, true, nextIdx, tried);
+        return true;
+      };
+
+      const rawCandidateUrl = res.direct_url || res.playback_url || activeServerObj?.direct_url || activeServerObj?.url || '';
+      const directUrl = unwrapDirectMediaUrl(rawCandidateUrl);
+      const nativeOnly = !directUrl || isCandidateNativeOnly(res, directUrl) || (activeServerObj && isCandidateNativeOnly(activeServerObj, directUrl));
+      const m3u8CorsUrl = isAllowedM3u8CorsHelper(res.m3u8_cors_url)
+        ? res.m3u8_cors_url
+        : (isAllowedM3u8CorsHelper(activeServerObj?.m3u8_cors_url) ? activeServerObj.m3u8_cors_url : '');
+
+      if (nativeOnly) {
+        if (failoverToNextServer('غير متوافق مع المتصفح')) return;
+        const reason = getNativeOnlyReason(res, directUrl || safeURL(rawCandidateUrl));
+        showNativeVlcBanner(reason, directUrl || safeURL(rawCandidateUrl));
+        return;
       }
 
       const saved = history.find(r => r.id === item.id && Number(r.season) === season && Number(r.episode) === episode);
-      const isHls = Boolean(res.is_hls) || /\.m3u8(?:\?|$)/i.test(res.url || '');
-      await attachStream(url, { isHls, isLive: false, generation, savedPos: saved?.position || 0 });
-      $('player-status').textContent = /\.mkv|\/torrent\//i.test(url)
-        ? 'قد يتطلب هذا الملف VLC أو التطبيق الأصلي للصوت/الصورة.'
-        : 'البث جاهز بأعلى جودة متاحة.';
+      const isHls = Boolean(res.is_hls) || res.delivery_mode === 'direct_hls' || /\.m3u8(?:\?|$)/i.test(directUrl);
+      await attachStream(directUrl, {
+        isHls,
+        isLive: false,
+        generation,
+        savedPos: saved?.position || 0,
+        m3u8CorsUrl,
+        onFailover: (reasonKey) => failoverToNextServer(reasonKey),
+        onNativeOnly: (reason, dUrl) => showNativeVlcBanner(reason, dUrl),
+      });
       addSubtitle(item, season, episode, generation);
     } catch (error) {
       if (generation === state.generation) {
-        $('player-status').textContent = error.message;
-        $('player-native-fallback').hidden = false;
+        showNativeVlcBanner(error.message || 'تعذر الحصول على رابط تشغيل مباشر.', state.lastDirectUrl);
       }
     } finally {
       if (generation === state.generation) $('player-retry').disabled = false;
     }
   }
 
-  function toProxiedWatchUrl(rawUrl, referer = '') {
-    const clean = safeURL(rawUrl);
-    if (!clean) return '';
-    if (state.base && clean.startsWith(state.base + '/api/')) return clean;
-    const paramsObj = { url: clean };
-    if (referer) paramsObj.referer = referer;
-    return `${state.base}/api/watch?${new URLSearchParams(paramsObj)}`;
+  function normalizeLiveCandidate(raw, fallbackQuality = '') {
+    if (!raw) return null;
+    const rawUrl = raw.direct_url || raw.playback_url || raw.stream_url || raw.play_url || raw.url || '';
+    const directUrl = unwrapDirectMediaUrl(rawUrl);
+    if (!directUrl && !raw.native_only && raw.delivery_mode !== 'native_or_vlc_only') return null;
+    const m3u8CorsUrl = isAllowedM3u8CorsHelper(raw.m3u8_cors_url) ? raw.m3u8_cors_url : '';
+    const isHls =
+      String(raw.kind || '').toLowerCase() === 'hls' ||
+      raw.delivery_mode === 'direct_hls' ||
+      Boolean(raw.is_hls) ||
+      /\.m3u8(?:\?|$)/i.test(directUrl);
+    return {
+      ...raw,
+      direct_url: directUrl,
+      url: directUrl,
+      m3u8_cors_url: m3u8CorsUrl,
+      quality: raw.quality || fallbackQuality || 'مباشر',
+      isHls,
+      native_only: isCandidateNativeOnly(raw, directUrl),
+    };
   }
 
-  async function playLiveChannel(ch) {
-    saveProgress();
-    releaseMedia();
-    state.playing = { title: ch.name || 'بث مباشر', isLive: true, isHls: true, channel: ch };
-    const generation = state.generation;
-    if (!$('player').open) $('player').showModal();
-    $('player-title').textContent = ch.name || 'بث مباشر';
-    $('player-live-badge').hidden = false;
-    $('player-status').textContent = 'جارٍ تجهيز البث المباشر بأعلى جودة…';
-    if (ch.quality) {
-      $('player-quality-badge').textContent = ch.quality;
-      $('player-quality-badge').hidden = false;
-    }
-    try {
-      const candidates = [];
-      if (ch.channel_uid) {
+  async function resolveChannelCandidates(ch) {
+    const candidates = [];
+    const seen = new Set();
+    const pushCand = (obj, fallbackQ = '') => {
+      const norm = normalizeLiveCandidate(obj, fallbackQ);
+      if (!norm) return;
+      const key = norm.direct_url || ('native:' + (norm.name || Math.random()));
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push(norm);
+    };
+
+    if (ch?.channel_uid) {
+      try {
         const res = await fetchTimed(
           `${state.base}/api/live/play?${new URLSearchParams({ uid: ch.channel_uid })}`,
           { credentials: 'omit', cache: 'no-store' },
@@ -1301,77 +1804,286 @@
         );
         if (res.ok) {
           const data = await res.json();
-          if (data?.primary?.url) candidates.push(data.primary);
+          if (data?.direct_url || data?.playback_url) {
+            pushCand({
+              direct_url: data.direct_url || data.playback_url,
+              m3u8_cors_url: data.m3u8_cors_url || data?.primary?.m3u8_cors_url || '',
+              quality: data.quality || data?.primary?.quality || ch.quality || 'Live',
+              kind: data.is_hls ? 'hls' : (data?.primary?.kind || 'hls'),
+              native_only: data.native_only,
+              delivery_mode: data.delivery_mode,
+              codec_incompatible_web: data.codec_incompatible_web,
+              native_reason_ar: data.native_reason_ar || data.reason_ar || '',
+              reason: data.reason || '',
+              verified: Boolean(data.verified || data?.primary?.verified),
+            });
+          }
+          if (data?.primary) pushCand(data.primary, ch.quality || 'Live');
           if (Array.isArray(data?.failover)) {
-            data.failover.forEach(f => { if (f?.url) candidates.push(f); });
+            data.failover.forEach(f => pushCand(f, ch.quality || 'Live'));
           }
         }
-      }
-      if (!candidates.length && ch.stream_url) {
-        candidates.push({ url: ch.stream_url, quality: ch.quality || 'Live', kind: 'hls' });
-      }
-      if (!candidates.length) throw new Error('لا يوجد مصدر بث متاح لهذه القناة حالياً.');
-      if (generation !== state.generation) return;
+      } catch (_) {}
+    }
 
-      const startCandidate = async idx => {
-        const src = candidates[idx] || candidates[0];
-        const proxied = safeURL(src.playback_url) || toProxiedWatchUrl(src.url, src.referer || '');
-        const isHls = String(src.kind || '').toLowerCase() === 'hls' || /\.m3u8(?:\?|$)/i.test(src.url || '') || true;
-        if (src.quality) {
-          $('player-quality-badge').textContent = src.quality;
-          $('player-quality-badge').hidden = false;
-        }
-        state.playing = { title: ch.name || 'بث مباشر', url: proxied, isLive: true, isHls, channel: ch };
-        await attachStream(proxied, { isHls, isLive: true, generation });
-        $('player-status').textContent = 'البث المباشر جاهز بأعلى جودة متاحة.';
+    if (ch?.direct_url || ch?.stream_url || ch?.play_url || ch?.playback_url) {
+      pushCand(ch, ch.quality || 'Live');
+    }
+    candidates.sort((a, b) => Number(Boolean(a.native_only)) - Number(Boolean(b.native_only)));
+    return candidates;
+  }
+
+  async function runCandidateList({ title, candidates, startIndex = 0, isLive = true, channel = null }) {
+    let activeGen = state.generation;
+    const tried = new Set();
+    let bestNativeCand = null;
+
+    const renderSelect = (activeIdx) => {
+      if (candidates.length <= 1) {
+        $('server-wrap').hidden = true;
+        return;
+      }
+      const sel = $('server-select');
+      sel.replaceChildren();
+      candidates.forEach((c, idx) => {
+        const compat = !c.native_only;
+        const label = c.name || `مصدر ${idx + 1}`;
+        const opt = node('option', `${c.quality || 'مباشر'} · ${label}${c.verified ? ' ✓' : ''}${compat ? '' : ' (تطبيق/VLC)'}`);
+        opt.value = String(idx);
+        sel.append(opt);
+      });
+      sel.value = String(activeIdx);
+      sel.onchange = () => {
+        const nextIdx = Number(sel.value);
+        state.generation++;
+        activeGen = state.generation;
+        resetMediaElementOnly();
+        state.playing = { title, isLive, isHls: true, channel };
+        tried.clear();
+        tryCandidate(nextIdx, true);
       };
+      $('server-wrap').hidden = false;
+    };
 
-      if (candidates.length > 1) {
-        const sel = $('server-select');
-        sel.replaceChildren();
-        candidates.forEach((c, idx) => {
-          const opt = node('option', `${c.quality || 'مباشر'} · مصدر ${idx + 1}${c.verified ? ' ✓' : ''}`);
-          opt.value = String(idx);
-          sel.append(opt);
+    const pickNextUntried = (fromIdx = 0) => {
+      for (let offset = 1; offset <= candidates.length; offset++) {
+        const idx = (fromIdx + offset) % candidates.length;
+        if (!tried.has(idx) && !candidates[idx].native_only) return idx;
+      }
+      return -1;
+    };
+
+    const resolveEntryIfNeeded = async (src) => {
+      if (!src || !src._lazyChannelUid || src._resolved) return src;
+      src._resolved = true;
+      const fetched = await resolveChannelCandidates(src._rawItem || { channel_uid: src._lazyChannelUid, name: src.name, quality: src.quality });
+      if (activeGen !== state.generation) return null;
+      if (fetched.length) {
+        const primary = { ...fetched[0], name: src.name || fetched[0].name };
+        Object.assign(src, primary);
+        fetched.slice(1).forEach(extra => {
+          const exists = candidates.some(c => c.direct_url && c.direct_url === extra.direct_url);
+          if (!exists) candidates.push({ ...extra, name: `${src.name || 'احتياطي'} (بديل)` });
         });
-        sel.onchange = () => {
-          releaseMedia();
-          state.playing = { title: ch.name || 'بث مباشر', isLive: true, isHls: true, channel: ch };
-          startCandidate(Number(sel.value)).catch(err => { $('player-status').textContent = err.message; });
-        };
-        $('server-wrap').hidden = false;
+      } else {
+        src.native_only = true;
+        src.direct_url = '';
+      }
+      return src;
+    };
+
+    const tryCandidate = async (idx, userForced = false) => {
+      if (activeGen !== state.generation) return;
+      let src = candidates[idx];
+      if (!src) {
+        const fallback = bestNativeCand || candidates[0];
+        showNativeVlcBanner(
+          getNativeOnlyReason(fallback, fallback?.direct_url || ''),
+          fallback?.direct_url || ''
+        );
+        return;
       }
 
-      await startCandidate(0);
+      tried.add(idx);
+      resetMediaElementOnly();
+      renderSelect(idx);
+
+      if (src._lazyChannelUid && !src._resolved) {
+        $('player-status').textContent = `جارٍ تجهيز رابط ${src.name || `مصدر ${idx + 1}`}…`;
+        src = await resolveEntryIfNeeded(src);
+        if (!src || activeGen !== state.generation) return;
+        renderSelect(idx);
+      }
+
+      if (src.quality) {
+        $('player-quality-badge').textContent = src.quality;
+        $('player-quality-badge').hidden = false;
+      }
+
+      if (src.native_only || !src.direct_url) {
+        if (!bestNativeCand) bestNativeCand = src;
+        if (!userForced) {
+          const nextIdx = pickNextUntried(idx);
+          if (nextIdx >= 0) {
+            await tryCandidate(nextIdx, false);
+            return;
+          }
+        }
+        showNativeVlcBanner(getNativeOnlyReason(src, src.direct_url || ''), src.direct_url || '');
+        return;
+      }
+
+      if (!bestNativeCand) bestNativeCand = src;
+      state.playing = {
+        title,
+        url: src.direct_url,
+        m3u8CorsUrl: src.m3u8_cors_url || '',
+        isLive,
+        isHls: src.isHls,
+        channel,
+      };
+      $('player-status').textContent = tried.size > 1
+        ? `جارٍ التبديل السريع إلى مصدر بديل (${idx + 1}/${candidates.length})…`
+        : 'جارٍ تجهيز البث المباشر بأعلى جودة…';
+
+      await attachStream(src.direct_url, {
+        isHls: src.isHls,
+        isLive,
+        generation: activeGen,
+        m3u8CorsUrl: src.m3u8_cors_url || '',
+        onFailover: () => {
+          const nextIdx = pickNextUntried(idx);
+          if (nextIdx >= 0) {
+            tryCandidate(nextIdx, false);
+            return true;
+          }
+          return false;
+        },
+        onNativeOnly: (reason, dUrl) => {
+          showNativeVlcBanner(reason, dUrl || bestNativeCand?.direct_url || '');
+        },
+      });
+    };
+
+    await tryCandidate(Math.max(0, Math.min(startIndex, candidates.length - 1)), false);
+  }
+
+  async function playLiveChannel(ch) {
+    saveProgress();
+    releaseMedia();
+    state.matchSession = null;
+    const title = ch.name || 'بث مباشر';
+    state.playing = { title, isLive: true, isHls: true, channel: ch };
+    const generation = state.generation;
+    if (!$('player').open) $('player').showModal();
+    $('player-title').textContent = title;
+    $('player-live-badge').hidden = false;
+    $('player-status').textContent = 'جارٍ تجهيز البث المباشر بأعلى جودة…';
+    if (ch.quality) {
+      $('player-quality-badge').textContent = ch.quality;
+      $('player-quality-badge').hidden = false;
+    }
+    try {
+      const candidates = await resolveChannelCandidates(ch);
+      if (generation !== state.generation) return;
+      if (!candidates.length) throw new Error('لا يوجد مصدر بث متاح لهذه القناة حالياً.');
+      await runCandidateList({ title, candidates, startIndex: 0, isLive: true, channel: ch });
     } catch (error) {
       if (generation === state.generation) {
-        $('player-status').textContent = error.message;
-        $('player-native-fallback').hidden = false;
+        showNativeVlcBanner(error.message || 'تعذر تشغيل القناة في المتصفح.', state.lastDirectUrl);
       }
     }
   }
 
-  async function playDirectStream({ title, url, isLive = true, isHls = true, quality = '' }) {
+  async function playMatchStreams(title, rawCandidates, startIndex = 0) {
     saveProgress();
     releaseMedia();
-    const proxied = toProxiedWatchUrl(url);
-    state.playing = { title, url: proxied, isLive, isHls };
+    state.matchSession = { title, candidates: rawCandidates, startIndex };
+    state.playing = { title, isLive: true, isHls: true };
     const generation = state.generation;
     if (!$('player').open) $('player').showModal();
     $('player-title').textContent = title;
+    $('player-live-badge').hidden = false;
+    $('player-status').textContent = 'جارٍ فحص وفتح أعلى بث مباشر متاح للمباراة…';
+
+    try {
+      const prepared = [];
+      rawCandidates.forEach((item, idx) => {
+        if (!item) return;
+        if (item.channel_uid) {
+          prepared.push({
+            name: item.name || `قناة ${idx + 1}`,
+            quality: item.quality || 'مباشر',
+            isHls: true,
+            native_only: false,
+            _lazyChannelUid: item.channel_uid,
+            _rawItem: item,
+            _resolved: false,
+          });
+        } else {
+          const norm = normalizeLiveCandidate(item, item.quality || 'مباشر');
+          if (norm) prepared.push(norm);
+        }
+      });
+
+      if (!prepared.length) throw new Error('لا يوجد بث مباشر مفتوح متاح لهذه المباراة حالياً.');
+      if (generation !== state.generation) return;
+      await runCandidateList({ title, candidates: prepared, startIndex: Math.min(startIndex, prepared.length - 1), isLive: true, channel: null });
+    } catch (error) {
+      if (generation === state.generation) {
+        showNativeVlcBanner(error.message || 'تعذر تشغيل بث المباراة.', state.lastDirectUrl);
+      }
+    }
+  }
+
+  async function playDirectStream({
+    title,
+    url,
+    m3u8CorsUrl = '',
+    isLive = true,
+    isHls = true,
+    quality = '',
+    nativeOnly = false,
+    deliveryMode = '',
+    codecIncompatibleWeb = false,
+    reason = '',
+    fallbackCandidates = [],
+  }) {
+    saveProgress();
+    releaseMedia();
+    state.matchSession = null;
+    const primary = normalizeLiveCandidate({
+      name: title,
+      direct_url: url,
+      m3u8_cors_url: m3u8CorsUrl,
+      kind: isHls ? 'hls' : 'mp4',
+      quality: quality || (isLive ? 'مباشر' : 'HD'),
+      native_only: nativeOnly,
+      delivery_mode: deliveryMode,
+      codec_incompatible_web: codecIncompatibleWeb,
+      reason,
+    });
+    const candidates = [
+      primary,
+      ...(Array.isArray(fallbackCandidates) ? fallbackCandidates.map(c => normalizeLiveCandidate(c)) : []),
+    ].filter(Boolean);
+
+    state.playing = { title, url: primary?.direct_url || '', isLive, isHls };
+    const generation = state.generation;
+    if (!$('player').open) $('player').showModal();
+    $('player-title').textContent = title;
+    $('player-live-badge').hidden = !isLive;
     $('player-status').textContent = 'جارٍ فتح البث المباشر بأعلى جودة…';
     if (quality) {
       $('player-quality-badge').textContent = quality;
       $('player-quality-badge').hidden = false;
     }
     try {
-      if (!proxied) throw new Error('رابط البث غير صالح.');
-      await attachStream(proxied, { isHls, isLive, generation });
-      $('player-status').textContent = 'البث المباشر متصل.';
+      if (!candidates.length) throw new Error('رابط البث غير صالح أو غير مدعوم.');
+      await runCandidateList({ title, candidates, startIndex: 0, isLive, channel: null });
     } catch (error) {
       if (generation === state.generation) {
-        $('player-status').textContent = error.message;
-        $('player-native-fallback').hidden = false;
+        showNativeVlcBanner(error.message, url);
       }
     }
   }
@@ -1385,16 +2097,20 @@
     }
   });
   $('video').addEventListener('ended', saveProgress);
-  $('video').addEventListener('error', () => {
-    if (state.playing && $('video').getAttribute('src')) {
-      $('player-status').textContent = 'تعذر تشغيل هذه الصيغة في متصفح تيليجرام. جرّب إعادة المحاولة أو VLC أو التطبيق الأصلي.';
-      $('player-native-fallback').hidden = false;
+  $('video').addEventListener('webkitendfullscreen', () => syncFullscreenUI());
+  $('player-stage').addEventListener('click', (e) => {
+    if (!state.isViewportFullscreen) return;
+    if (!$('player-native-banner').hidden) return;
+    if (e.target === $('player-stage') || e.target === $('video')) {
+      $('player').classList.toggle('fs-controls-hidden');
     }
   });
   $('player').addEventListener('close', () => {
+    exitPlayerFullscreen();
     saveProgress();
     releaseMedia();
     state.playing = null;
+    state.matchSession = null;
     continueShelf();
   });
   $('player-close').onclick = () => $('player').close();
@@ -1402,21 +2118,35 @@
   $('details').addEventListener('close', () => { detailVersion++; });
   $('match-close').onclick = () => $('match-dialog').close();
   $('player-retry').onclick = () => {
+    if (state.matchSession) {
+      playMatchStreams(state.matchSession.title, state.matchSession.candidates, state.matchSession.startIndex);
+      return;
+    }
     if (!state.playing) return;
     if (state.playing.channel) playLiveChannel(state.playing.channel);
     else if (state.playing.isLive) playDirectStream(state.playing);
     else playItem(state.playing, state.playing.season, state.playing.episode, true);
   };
-  $('fullscreen').onclick = async () => {
-    const v = $('video');
-    try {
-      if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
-      else {
-        await v.requestFullscreen();
-        await screen.orientation?.lock?.('landscape').catch(() => {});
+  $('fullscreen').onclick = () => togglePlayerFullscreen();
+  $('fs-exit-btn').onclick = () => exitPlayerFullscreen();
+
+  document.addEventListener('fullscreenchange', () => syncFullscreenUI());
+  document.addEventListener('webkitfullscreenchange', () => syncFullscreenUI());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isPlayerFullscreen()) {
+      e.preventDefault();
+      exitPlayerFullscreen();
+    }
+  });
+  try {
+    tg?.onEvent?.('fullscreenChanged', () => {
+      if (!tg.isFullscreen && state.enteredTgFullscreen) {
+        state.enteredTgFullscreen = false;
+        state.isViewportFullscreen = false;
       }
-    } catch (_) {}
-  };
+      syncFullscreenUI();
+    });
+  } catch (_) {}
 
   $('drawer-open').onclick = openDrawer;
   $('drawer-close').onclick = closeDrawer;
@@ -1447,11 +2177,13 @@
   };
   $('radio-stop').onclick = () => {
     const a = $('radio-audio');
+    a.onerror = null;
     a.pause();
     a.removeAttribute('src');
     a.load();
     state.activeRadio = null;
     $('radio-bar').hidden = true;
+    if ($('radio-external')) $('radio-external').hidden = true;
     renderRadios();
   };
 

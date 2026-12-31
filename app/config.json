@@ -1,4 +1,9 @@
 {
   "endpointPointer": "https://dahab-endpoint.todaytodie2.workers.dev/url.txt",
-  "requestUrl": ""
+  "fallbackPointers": [
+    "https://api.github.com/repos/Theblacklight/dahab-endpoint/contents/server_url.txt",
+    "https://raw.githubusercontent.com/Theblacklight/dahab-endpoint/main/server_url.txt"
+  ],
+  "nativeAppUrl": "https://theblacklight.github.io/dahab-endpoint/",
+  "requestUrl": "https://t.me/DahabTVGroup"
 }

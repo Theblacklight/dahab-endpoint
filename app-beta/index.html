@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#050507">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -192,6 +193,7 @@
       <small id="radio-bar-status">جارٍ التشغيل…</small>
     </div>
     <div class="radio-bar-actions">
+      <a class="icon-btn small" id="radio-external" target="_blank" rel="noopener noreferrer" aria-label="فتح الإذاعة خارجياً" hidden>↗</a>
       <button type="button" class="icon-btn small" id="radio-toggle" aria-label="تشغيل أو إيقاف">⏸</button>
       <button type="button" class="icon-btn small" id="radio-stop" aria-label="إغلاق الراديو">×</button>
     </div>
@@ -217,31 +219,48 @@
   </dialog>
 
   <dialog id="player" aria-labelledby="player-title">
-    <div class="player-heading">
+    <div class="player-heading" id="player-heading">
       <div class="player-title-wrap">
         <span class="live-dot" id="player-live-badge" hidden>مباشر</span>
         <h2 id="player-title">المشاهدة</h2>
         <span class="quality-badge" id="player-quality-badge" hidden></span>
       </div>
-      <button class="icon-btn small" id="player-close" type="button" aria-label="إغلاق المشغل">×</button>
+      <div class="player-head-actions">
+        <button class="icon-btn small" id="fs-exit-btn" type="button" aria-label="إنهاء ملء الشاشة" hidden>↙</button>
+        <button class="icon-btn small" id="player-close" type="button" aria-label="إغلاق المشغل">×</button>
+      </div>
     </div>
-    <video id="video" playsinline controls preload="metadata" crossorigin="anonymous" x-webkit-airplay="allow"></video>
-    <p id="player-status" role="status">جارٍ تجهيز أعلى سيرفر متفحص…</p>
-    <div class="player-controls-row">
-      <label class="ctrl-field" id="quality-wrap" hidden>
-        <span>الجودة</span>
-        <select id="quality-select" aria-label="اختيار الجودة"></select>
-      </label>
-      <label class="ctrl-field" id="server-wrap" hidden>
-        <span>السيرفر</span>
-        <select id="server-select" aria-label="اختيار السيرفر"></select>
-      </label>
+    <div class="player-stage" id="player-stage">
+      <video id="video" playsinline controls preload="metadata" x-webkit-airplay="allow"></video>
     </div>
-    <div class="player-actions">
-      <button class="secondary" id="player-retry" type="button">إعادة المحاولة</button>
-      <button class="secondary" id="fullscreen" type="button">ملء الشاشة ↗</button>
-      <a class="primary" id="vlc" hidden>فتح في VLC</a>
-      <a class="secondary" id="player-native-fallback" href="https://theblacklight.github.io/dahab-endpoint/" target="_blank" rel="noopener noreferrer" hidden>فتح التطبيق الأصلي</a>
+    <div class="player-fs-dock" id="player-fs-dock">
+      <p id="player-status" role="status">جارٍ تجهيز أعلى سيرفر متفحص…</p>
+      <div id="player-native-banner" class="native-banner" role="alert" hidden>
+        <div class="native-banner-head">
+          <strong>يتطلب هذا البث المشغل الأصلي أو VLC</strong>
+          <p id="player-native-reason"></p>
+        </div>
+        <div class="native-banner-actions">
+          <a class="primary" id="banner-native-btn" href="https://theblacklight.github.io/dahab-endpoint/" target="_blank" rel="noopener noreferrer">فتح في تطبيق دهب TV الأصلي</a>
+          <a class="secondary" id="banner-vlc-btn" hidden>فتح البث المباشر في VLC</a>
+        </div>
+      </div>
+      <div class="player-controls-row">
+        <label class="ctrl-field" id="quality-wrap" hidden>
+          <span>الجودة</span>
+          <select id="quality-select" aria-label="اختيار الجودة"></select>
+        </label>
+        <label class="ctrl-field" id="server-wrap" hidden>
+          <span>السيرفر</span>
+          <select id="server-select" aria-label="اختيار السيرفر"></select>
+        </label>
+      </div>
+      <div class="player-actions" id="player-actions">
+        <button class="secondary" id="player-retry" type="button">إعادة المحاولة</button>
+        <button class="secondary" id="fullscreen" type="button">ملء الشاشة ↗</button>
+        <a class="primary" id="vlc" hidden>فتح في VLC</a>
+        <a class="secondary" id="player-native-fallback" href="https://theblacklight.github.io/dahab-endpoint/" target="_blank" rel="noopener noreferrer" hidden>فتح التطبيق الأصلي</a>
+      </div>
     </div>
   </dialog>
 
